@@ -480,6 +480,7 @@ class AgentSessionRuntimeTerminalListener implements StreamListener {
   'ClaudeCodeWarmQueryManager',
   'AutomationReplService',
   'LocalAgentMcpBridgeService',
+  'TerminalService',
   'RuntimeActivityService'
 ])
 export class AgentSessionRuntimeService extends BaseService {

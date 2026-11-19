@@ -16,6 +16,7 @@ import { isUniqueModelId } from '@shared/data/types/model'
 
 import { buildAgentMcpServers, warmAgentMcpToolCatalogs } from '../agentMcpServers'
 import { prepareAgentSessionWorkspaceDirectory } from '../agentSessionWorkspace'
+import { TerminalTools } from '../terminal/TerminalTools'
 import type { AgentRuntimeConnectInput, AgentRuntimeEvent } from '../types'
 import { createDurableMcp } from './durableMcp'
 import { buildDurablePrompt } from './durablePrompt'
@@ -114,6 +115,7 @@ export async function prepareDurableDesktop(
     )
   )
   const shellEnv = mergePiShellExecutionEnv(env)
+  const terminalTools = new TerminalTools(input.sessionId, cwd, shellEnv)
   let sandbox: DurableSandbox | undefined
   try {
     disabled = resolvePiDisabledTools(agent.disabledTools ?? [], mcp.metadata)
@@ -147,14 +149,27 @@ export async function prepareDurableDesktop(
     const loginPath = getPathFromEnvironment(env)
     // The prefix appends the login PATH inside the command, past the sandbox's own PATH.
     const commandPrefix = buildPiLoginPathPrefix(sandbox ? await sandbox.trustedPath(loginPath) : loginPath)
-    const bash = tools.createBashTool({ commandPrefix })
+    const bash = sandbox
+      ? sandbox.wrapBash(withDurableShellTimeout(tools.createBashTool({ commandPrefix })))
+      : terminalTools.bindDurable(
+          withDurableShellTimeout(
+            tools.createBashTool({ commandPrefix, background: terminalTools.durableBackground() })
+          )
+        )
     registry.install(
       native.defineExtension({
         ...coding,
         tools: [
           ...(coding.tools ?? []).filter((tool) => tool.name !== 'bash'),
-          sandbox ? sandbox.wrapBash(withDurableShellTimeout(bash)) : withDurableShellTimeout(bash),
-          ...(process.platform === 'win32' ? [withDurableShellTimeout(tools.createPowerShellTool())] : [])
+          bash,
+          ...(process.platform === 'win32'
+            ? [
+                sandbox
+                  ? withDurableShellTimeout(tools.createPowerShellTool())
+                  : terminalTools.bindDurable(withDurableShellTimeout(tools.createPowerShellTool()))
+              ]
+            : []),
+          ...(sandbox ? [] : await terminalTools.durableTools())
         ]
       })
     )
@@ -251,7 +266,7 @@ export async function prepareDurableDesktop(
           await mcp.close()
           await environment.cleanup(BACKGROUND_CONTEXT)
         } finally {
-          await sandbox?.close()
+          await Promise.all([terminalTools.close(), sandbox?.close()])
         }
       }
     }
@@ -259,7 +274,7 @@ export async function prepareDurableDesktop(
     try {
       await mcp.close()
     } finally {
-      await sandbox?.close()
+      await Promise.all([terminalTools.close(), sandbox?.close()])
     }
     throw error
   }
