@@ -185,6 +185,8 @@ describe('AgentJobsService', () => {
             pauseRuntimeTurn: () => {},
             abortAndDrain: async () => {}
           }
+        case 'TerminalService':
+          return { closeConversation: async () => [], reopenConversation: async () => {} }
         case 'AgentSessionRuntimeService':
           return runtime
         case 'AgentSessionDeliveryService':
