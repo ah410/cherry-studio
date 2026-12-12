@@ -93,7 +93,7 @@ it.skipIf(process.platform === 'win32')(
           file: '/bin/zsh',
           args: [],
           cwd: root,
-          env: { HOME: home, PATH: '/usr/bin:/bin' },
+          env: { HOME: home, PATH: '/usr/bin:/bin', skip_global_compinit: '1' },
           cols: 80,
           rows: 24
         }
@@ -209,6 +209,7 @@ describe.skipIf(process.platform === 'win32').each([
               PATH: '/usr/bin:/bin',
               HOME: home,
               ...(shell === 'bash' ? { LC_ALL: 'C' } : {}),
+              ...(shell === 'zsh' ? { skip_global_compinit: '1' } : {}),
               ...(customZdotdir ? { ZDOTDIR: profiles } : {})
             },
             cols: 80,

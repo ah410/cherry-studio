@@ -299,6 +299,7 @@ describe.skipIf(process.platform === 'win32')('TerminalService native Host', { t
     const userEnv = {
       PATH: '/usr/bin:/bin',
       HOME: path.join(root, '.context/terminal-test-home'),
+      skip_global_compinit: '1',
       SHELL: '/bin/zsh',
       MISE_DATA_DIR: '/user/toolchain'
     }
