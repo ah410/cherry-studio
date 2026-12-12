@@ -93,7 +93,12 @@ it.skipIf(process.platform === 'win32')(
           file: '/bin/zsh',
           args: [],
           cwd: root,
-          env: { HOME: home, PATH: '/usr/bin:/bin', skip_global_compinit: '1' },
+          env: {
+            HOME: home,
+            PATH: '/usr/bin:/bin',
+            LC_ALL: process.platform === 'darwin' ? 'en_US.UTF-8' : 'C.UTF-8',
+            skip_global_compinit: '1'
+          },
           cols: 80,
           rows: 24
         }
