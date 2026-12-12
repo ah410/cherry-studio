@@ -100,7 +100,13 @@ describe.skipIf(process.platform === 'win32').each([
           file: `/bin/${shell}`,
           args: [],
           cwd: root,
-          env: { PATH: '/usr/bin:/bin', HOME: home, ...(customZdotdir ? { ZDOTDIR: profiles } : {}) },
+          env: {
+            PATH: '/usr/bin:/bin',
+            HOME: home,
+            // Keep Ubuntu's global completion cache out of the shared integration directory.
+            ...(shell === 'zsh' ? { skip_global_compinit: '1' } : {}),
+            ...(customZdotdir ? { ZDOTDIR: profiles } : {})
+          },
           cols: 80,
           rows: 24
         }

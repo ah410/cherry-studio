@@ -164,6 +164,8 @@ describe.skipIf(process.platform === 'win32')('TerminalService native Host', { t
     const environment = vi.spyOn(shellEnv, 'getShellEnv').mockResolvedValue({
       PATH: '/usr/bin:/bin',
       HOME: path.join(root, '.context/terminal-test-home'),
+      // Ubuntu's global compinit writes a shared cache into the integration directory.
+      skip_global_compinit: '1',
       SHELL: '/bin/zsh'
     })
     try {
