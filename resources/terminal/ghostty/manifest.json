@@ -1,6 +1,5 @@
 {
   "ghosttyRevision": "6d244209978e599277904ff3ced7b8a2ebcc528d",
-  "t3Revision": "0a8aaa3ccb944dadb70054ae4ef2e29897b0db03",
   "zigVersion": "0.17.1",
   "sha256": {
     "ghostty-vt.wasm": "b2b15c415afd83b16989d891b1dc6999089ae87dd65b5726246056ddc9e98e74",
