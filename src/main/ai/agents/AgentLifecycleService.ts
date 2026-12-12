@@ -539,7 +539,7 @@ export class AgentLifecycleService extends BaseService {
       })
 
     return this.withSessionLocks(ids, async () => {
-      this.assertSessionsSettled(ids)
+      await this.settleSessionsForArchive(ids)
       return deleteSessions()
     })
   }
@@ -773,7 +773,7 @@ export class AgentLifecycleService extends BaseService {
   }
 
   private async deleteAgentSessionsInternal(agentId: string): Promise<{ deletedIds: string[] }> {
-    // Scope both sameIds and assertSessionsSettled to conversations so a running
+    // Scope both sameIds and settleSessionsForArchive to conversations so a running
     // heartbeat outside this archive cannot trigger a retry or block admission.
     return this.withStableSessions(
       () => agentSessionService.listActiveIdsByAgent(agentId, { sessionTypes: ['conversation'] }),
@@ -866,7 +866,7 @@ export class AgentLifecycleService extends BaseService {
         if (permanent) await this.drainSessions(sessionIds)
         const currentSessionIds = readIds()
         if (!this.sameIds(sessionIds, currentSessionIds)) return RETRY_AGENT_SESSION_ARCHIVE
-        if (!permanent) this.assertSessionsSettled(sessionIds)
+        if (!permanent) await this.settleSessionsForArchive(sessionIds)
         return operation()
       }
       const result = await (permanent
@@ -887,7 +887,8 @@ export class AgentLifecycleService extends BaseService {
     return this.withOperationLocks(ids, () => acquire(0))
   }
 
-  private assertSessionsSettled(sessionIds: string[]): void {
+  /** A busy session refuses; background work alone is stopped, since deleting or archiving ends it. */
+  private async settleSessionsForArchive(sessionIds: string[]): Promise<void> {
     const manager = application.get('AiStreamManager')
     const runtime = application.get('AgentSessionRuntimeService')
     const busySessionIds = sessionIds.filter(
@@ -895,6 +896,7 @@ export class AgentLifecycleService extends BaseService {
         manager.hasUnsettledTopicWork(buildAgentSessionTopicId(sessionId)) || runtime.isSessionBusyForArchive(sessionId)
     )
     if (busySessionIds.length > 0) throw new AgentSessionArchiveBusyError(busySessionIds)
+    for (const sessionId of sessionIds) await runtime.stopBackgroundWork(sessionId)
   }
 
   private sameIds(first: string[], second: string[]): boolean {
