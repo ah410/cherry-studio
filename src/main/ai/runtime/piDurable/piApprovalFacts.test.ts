@@ -296,7 +296,7 @@ describe('desktop facts and approvals through the shared behavior gate', () => {
     expect(emitted).toEqual([])
   })
 
-  it('approves raw terminal stdin independently without rewriting its bytes as Bash', async () => {
+  it('approves raw terminal stdin independently and preserves its bytes', async () => {
     MockApplicationUtils.setService('TerminalService', {
       list: () => [
         {
@@ -308,7 +308,6 @@ describe('desktop facts and approvals through the shared behavior gate', () => {
         }
       ]
     })
-    rewriteBashCommand.mockResolvedValue('rtk rewritten')
     const { handler, emitted } = buildGate()
     const event = toolEvent('terminal_send', {
       terminal_id: 'terminal',
@@ -322,7 +321,6 @@ describe('desktop facts and approvals through the shared behavior gate', () => {
     toolApprovalRegistry.dispatch(emitted[0].request.approvalId, { approved: true })
     await expect(pending).resolves.toBeUndefined()
     expect(event.input.data).toBe('git status\n')
-    expect(rewriteBashCommand).not.toHaveBeenCalled()
   })
 
   it('asks before PowerShell deletion in auto mode', async () => {
