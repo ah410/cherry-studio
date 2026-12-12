@@ -323,7 +323,7 @@ export class TerminalHost {
       resource.core?.resize(command.cols, command.rows, command.cellWidth ?? 8, command.cellHeight ?? 16)
       resource.state.geometryEpoch = (resource.state.geometryEpoch ?? 0) + 1
     } else {
-      let data: string
+      let data: string | Buffer
       if (command.actor.kind === 'agent') {
         const facts = resource.state.shellFacts
         if ((command.kind !== 'input' && command.kind !== 'interrupt') || facts?.kind !== 'program')
@@ -344,7 +344,7 @@ export class TerminalHost {
           )
             return rejected('stale_control')
           data = resource.core!.encodeMouse({ ...command.event, action: 'press', button: command.rows < 0 ? 4 : 5 })
-          if (!data && resource.core!.isAlternateScreen())
+          if (!data.length && resource.core!.isAlternateScreen())
             data = resource.core!.encodeKey({
               key: GHOSTTY_KEY_CODES.indexOf(command.rows < 0 ? 'ArrowUp' : 'ArrowDown'),
               mods: 0,
@@ -354,12 +354,13 @@ export class TerminalHost {
               text: '',
               repeat: false
             })
-          if (!data) return { ...this.result(resource), inputHandled: false }
-          data = data.repeat(Math.abs(command.rows))
+          if (!data.length) return { ...this.result(resource), inputHandled: false }
+          const count = Math.abs(command.rows)
+          data = typeof data === 'string' ? data.repeat(count) : Buffer.alloc(data.length * count, data)
         } else if (command.kind === 'mouse') {
           if (command.geometryEpoch !== resource.state.geometryEpoch) return rejected('stale_control')
           data = resource.core!.encodeMouse(command.event)
-          if (!data) return { ...this.result(resource), inputHandled: false }
+          if (!data.length) return { ...this.result(resource), inputHandled: false }
         } else if (command.kind === 'input') data = command.data
         else return rejected('unsupported')
       }
@@ -742,7 +743,7 @@ export class TerminalHost {
     void this.write(resource, data).catch(() => this.stop(resource, 'host_stopped'))
   }
 
-  private async write(resource: Resource, data: string): Promise<boolean> {
+  private async write(resource: Resource, data: string | Buffer): Promise<boolean> {
     const bytes = Buffer.byteLength(data)
     if (bytes > 64 * 1024 || resource.writes >= 2 || resource.writeBytes + bytes > 128 * 1024) return false
     resource.writes++
