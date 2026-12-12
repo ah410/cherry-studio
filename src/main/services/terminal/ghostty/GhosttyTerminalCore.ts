@@ -821,6 +821,7 @@ export class GhosttyTerminalCore {
       cursorX,
       cursorY,
       cursorVisible,
+      focusReporting: this.mode(1004),
       cursorBlinking: this.getBool(RENDER_DATA.cursorBlinking),
       cursorStyle: this.getU32(RENDER_DATA.cursorStyle),
       dirtyRows,

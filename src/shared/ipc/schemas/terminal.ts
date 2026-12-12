@@ -111,6 +111,7 @@ export const terminalViewLayout = z.object({
     .max(128)
 })
 export const terminalViewAction = z.discriminatedUnion('kind', [
+  z.object({ kind: z.literal('focus'), focused: z.boolean() }),
   z.object({
     kind: z.literal('wheel'),
     rows: z.number().int().min(-30).max(30),

@@ -337,6 +337,12 @@ export class TerminalHost {
         resource.state.controlRevision++
       }
     }
+    if (command.kind === 'focus') {
+      if (command.actor.kind !== 'user' || resource.state.control.kind !== 'user') return rejected('stale_control')
+      const report = resource.core!.encodeFocus(command.focused)
+      if (report && !(await this.write(resource, report))) return rejected('busy')
+      return this.result(resource)
+    }
     if (command.kind === 'shell-command' || command.kind === 'rerun') {
       if (resource.state.shellFacts?.kind !== 'prompt') return rejected('busy')
       if (resource.state.shellFacts.revision !== command.promptRevision) return rejected('stale_control')

@@ -12,6 +12,8 @@ import type {
 } from '@shared/types/terminal'
 import { encodeTerminalRows } from '@shared/utils/terminalFrame'
 
+import { renderGhosttyCursor } from '../canvasRenderer'
+import { ghosttyKeyForCode, ghosttyKeyForEvent, observeKeyboardLayout } from '../keyCodes'
 import { newTerminalPresentation } from '../terminalBlockLayout'
 import { TerminalCanvas } from '../TerminalCanvas'
 vi.unmock('@cherrystudio/ui')
@@ -40,6 +42,7 @@ let stdin: string
 let alive: boolean
 let controlling: boolean
 let agentConnected: boolean
+let focusReporting: boolean
 let rejectInput: boolean
 let current: TerminalResourceState
 const fonts = Object.getOwnPropertyDescriptor(document, 'fonts')
@@ -47,6 +50,7 @@ const resizeObserver = globalThis.ResizeObserver
 beforeEach(() => {
   controlling = true
   agentConnected = true
+  focusReporting = false
   rejectInput = false
   stdin = ''
   alive = true
@@ -118,6 +122,7 @@ beforeEach(() => {
           cursorX: 0,
           cursorY: 0,
           cursorVisible: true,
+          focusReporting,
           cursorBlinking: true,
           cursorStyle: 0,
           dirtyRows: [0],
@@ -1522,4 +1527,113 @@ it('preserves a text selection through an unchanged frame and limits its menu to
   await user.click(screen.getByRole('menuitem', { name: /查找|Find/ }))
   expect(within(await screen.findByRole('search')).getByRole('textbox')).toHaveValue('LIVE_')
   expect(stdin).toBe('')
+})
+
+it('respects remapped keys and keypad navigation without losing physical printable keys', () => {
+  expect(ghosttyKeyForEvent({ code: 'CapsLock', key: 'Escape' })).toBe(ghosttyKeyForCode('Escape'))
+  expect(ghosttyKeyForEvent({ code: 'Numpad2', key: 'ArrowDown' })).toBe(ghosttyKeyForCode('NumpadArrowDown'))
+  expect(ghosttyKeyForEvent({ code: 'NumpadEnter', key: 'Enter' })).toBe(ghosttyKeyForCode('NumpadEnter'))
+  expect(ghosttyKeyForEvent({ code: 'KeyQ', key: 'a' })).toBe(ghosttyKeyForCode('KeyQ'))
+})
+
+it('sends only focus transitions to the controlling terminal', async () => {
+  focusReporting = true
+  render(<TerminalCanvas onClose={() => {}} resource={current} active onResource={() => {}} />)
+  const area = await input()
+  act(() => area.focus())
+  await waitFor(() => expect(area).toHaveFocus())
+  act(() => area.blur())
+  act(() => area.focus())
+  await waitFor(() => {
+    const reports = vi.mocked(window.api.ipcApi.request).mock.calls.flatMap(([route, payload]) => {
+      if (route !== 'terminal.action') return []
+      const { action } = payload as InputFor<'terminal.action'>
+      return action.kind === 'focus' ? [action.focused] : []
+    })
+    expect(reports.slice(-2)).toEqual([false, true])
+  })
+  expect(stdin).toBe('')
+})
+
+it('clips block cursor text, retains the underline and never repaints concealed glyphs', () => {
+  const context = document.createElement('canvas').getContext('2d')!
+  const text = vi.spyOn(context, 'fillText')
+  const rect = vi.spyOn(context, 'rect')
+  const fill = vi.spyOn(context, 'fillRect')
+  const color = { r: 0, g: 0, b: 0 }
+  const cell = {
+    text: 'x',
+    wide: 0,
+    invisible: true,
+    underline: true,
+    underlineColor: { r: 1, g: 2, b: 3 },
+    foreground: color,
+    background: color,
+    bold: false,
+    italic: false,
+    strikethrough: false,
+    overline: false,
+    selected: false
+  }
+  const snapshot = {
+    cols: 1,
+    rows: 1,
+    cursor: color,
+    cursorVisible: true,
+    cursorStyle: 1,
+    cursorX: 0,
+    cursorY: 0,
+    cursorBlinking: false,
+    dirtyRows: new Set<number>(),
+    foreground: color,
+    background: color,
+    rowData: [{ cells: [cell], text: 'x', isWrapContinuation: false, wrapsToNext: false }]
+  }
+  const draw = () =>
+    renderGhosttyCursor({
+      context,
+      snapshot,
+      metrics: { width: 8, height: 16, baseline: 12 },
+      fontSize: 14,
+      fontFamily: 'monospace',
+      padding: 0,
+      cursorOn: true,
+      focused: true
+    })
+  draw()
+  expect(text).not.toHaveBeenCalled()
+  expect(fill).toHaveBeenCalledTimes(1)
+  cell.invisible = false
+  draw()
+  expect(rect).toHaveBeenCalledWith(0, 0, 8, 16)
+  expect(text).toHaveBeenCalledOnce()
+  expect(fill).toHaveBeenLastCalledWith(0, 14, 8, 1)
+  expect(context.fillStyle).toBe('rgb(1, 2, 3)')
+})
+
+it('ignores stale keyboard layout requests after a newer layout arrives or the view detaches', async () => {
+  const keyboard = Object.assign(new EventTarget(), { getLayoutMap: vi.fn() })
+  const pending = Promise.withResolvers<Map<string, string>>()
+  const current = new Map([['KeyQ', 'a']])
+  keyboard.getLayoutMap.mockReturnValueOnce(pending.promise).mockResolvedValue(current)
+  const original = Object.getOwnPropertyDescriptor(navigator, 'keyboard')
+  Object.defineProperty(navigator, 'keyboard', { value: keyboard, configurable: true })
+  const update = vi.fn()
+  const dispose = observeKeyboardLayout(update)
+  try {
+    keyboard.dispatchEvent(new Event('layoutchange'))
+    await waitFor(() => expect(update).toHaveBeenCalledWith(current))
+    pending.resolve(new Map([['KeyQ', 'q']]))
+    await pending.promise
+    await Promise.resolve()
+    dispose?.()
+    keyboard.dispatchEvent(new Event('layoutchange'))
+    await Promise.resolve()
+    expect(update).toHaveBeenCalledOnce()
+    expect(keyboard.getLayoutMap).toHaveBeenCalledTimes(2)
+  } finally {
+    dispose?.()
+    if (original) Object.defineProperty(navigator, 'keyboard', original)
+    else Reflect.deleteProperty(navigator, 'keyboard')
+  }
 })

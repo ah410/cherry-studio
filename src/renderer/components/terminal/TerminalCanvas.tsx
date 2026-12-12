@@ -267,11 +267,15 @@ export function TerminalCanvas(props: TerminalViewProps) {
               autoComplete="off"
               spellCheck={false}
               onFocus={() => {
+                if (focus.current === true) return
+                if (canInput && snapshot.current?.focusReporting) void send({ kind: 'focus', focused: true })
                 focus.current = true
                 setFocused(true)
                 schedule()
               }}
               onBlur={() => {
+                if (focus.current === false) return
+                if (canInput && snapshot.current?.focusReporting) void send({ kind: 'focus', focused: false })
                 focus.current = false
                 setFocused(false)
                 schedule()

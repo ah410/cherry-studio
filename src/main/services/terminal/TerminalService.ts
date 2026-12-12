@@ -812,7 +812,7 @@ export class TerminalService extends BaseService {
     if (command.id !== view.ref.id || !('actor' in command) || command.actor.kind !== 'user')
       throw new Error('Invalid terminal view command')
     if (
-      ['resize', 'key', 'paste', 'mouse', 'wheel', 'input', 'rerun'].includes(command.kind) &&
+      ['resize', 'key', 'paste', 'mouse', 'wheel', 'focus', 'input', 'rerun'].includes(command.kind) &&
       this.controllingViews.get(command.id) !== viewId
     )
       return { kind: 'rejected' as const, reason: 'stale_control' as const }

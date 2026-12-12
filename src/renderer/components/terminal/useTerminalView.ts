@@ -21,7 +21,7 @@ import {
   renderGhosttySnapshot,
   type GhosttyCellMetrics
 } from './canvasRenderer'
-import { ghosttyKeyForEvent, loadGhosttyKeyboardLayoutMap, type GhosttyKeyboardLayoutMap } from './keyCodes'
+import { ghosttyKeyForEvent, observeKeyboardLayout, type GhosttyKeyboardLayoutMap } from './keyCodes'
 import { terminalBlockActions, terminalBlockActionLabels, type TerminalBlockAction } from './TerminalBlockControls'
 import {
   newTerminalPresentation,
@@ -149,6 +149,12 @@ export function useTerminalView({
   const currentMatchColor = useRef('transparent')
   const blockSelectionColor = useRef<CanvasRenderingContext2D['fillStyle']>('transparent')
   const layout = useRef<GhosttyKeyboardLayoutMap | undefined>(undefined)
+  useEffect(() => {
+    if (!active) return
+    return observeKeyboardLayout((map) => {
+      layout.current = map
+    })
+  }, [active])
   const selection = useRef<Selection | null>(null)
   const semanticSelection = useRef(presentation.selection)
   const mousePress = useRef<Promise<boolean> | null>(null)
@@ -398,6 +404,7 @@ export function useTerminalView({
             controlRevision,
             action: submitted
           })
+          if (action.kind === 'focus') return
           if (receipt.kind !== 'resource')
             throw new Error(
               t('terminal.error.rejected', { reason: receipt.kind === 'rejected' ? receipt.reason : 'unknown' })
@@ -832,9 +839,6 @@ export function useTerminalView({
     themeObserver.observe(document.documentElement, { attributes: true, attributeFilter: ['class', 'style'] })
     window.addEventListener('resize', measure)
     void document.fonts.ready.then(measure)
-    void loadGhosttyKeyboardLayoutMap().then((value) => {
-      layout.current = value
-    })
     measure()
     return () => {
       observer.disconnect()

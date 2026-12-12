@@ -142,6 +142,7 @@ export interface GhosttySnapshot {
   readonly cursorX: number
   readonly cursorY: number
   readonly cursorVisible: boolean
+  readonly focusReporting?: boolean
   readonly cursorBlinking: boolean
   readonly cursorStyle: number
   readonly dirtyRows: ReadonlySet<number>

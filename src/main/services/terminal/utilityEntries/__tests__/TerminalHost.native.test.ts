@@ -279,6 +279,48 @@ describe.skipIf(process.platform === 'win32')('TerminalHost real executions', { 
     }
   })
 
+  it('forwards focus changes byte-for-byte only from the current user controller', async () => {
+    const item = createHost()
+    const id = terminalResourceId.parse(randomUUID())
+    try {
+      await item.run({ kind: 'bind', context })
+      await item.run({
+        kind: 'start',
+        id,
+        context,
+        retention: { kind: 'session' },
+        launch: {
+          kind: 'pty',
+          shell: 'bash',
+          file: '/bin/bash',
+          args: [
+            '--noprofile',
+            '--norc',
+            '-c',
+            "stty raw -echo; printf '\\033[?1004hREADY'; dd bs=1 count=6 2>/dev/null | od -An -tx1"
+          ],
+          cwd: root,
+          env: { PATH: '/usr/bin:/bin' },
+          cols: 80,
+          rows: 24
+        }
+      })
+      const output = () => Buffer.from(item.host.read(item.host.init.host, id, 0, 1024).data).toString()
+      await expect.poll(output).toContain('READY')
+      await item.run({ kind: 'control', id, actor: { kind: 'user' }, controlRevision: 0, target: { kind: 'user' } })
+      const focus = { kind: 'focus', id, actor: { kind: 'user' }, controlRevision: 1 } as const
+      expect(await item.run({ ...focus, controlRevision: 0, focused: true })).toMatchObject({
+        kind: 'rejected',
+        reason: 'stale_control'
+      })
+      await item.run({ ...focus, focused: false })
+      await item.run({ ...focus, focused: true })
+      await expect.poll(() => output().replace(/\s/g, '')).toContain('READY1b5b4f1b5b49')
+    } finally {
+      await item.dispose()
+    }
+  })
+
   it('preserves user-owned PTY input across runtime release and rejects stale Agent input', async () => {
     const item = createHost()
     try {

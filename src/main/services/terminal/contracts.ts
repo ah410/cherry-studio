@@ -180,6 +180,13 @@ export type TerminalCommand =
       geometryEpoch: number
     }
   | {
+      kind: 'focus'
+      id: TerminalResourceId
+      actor: TerminalActor
+      controlRevision: number
+      focused: boolean
+    }
+  | {
       kind: 'wheel'
       id: TerminalResourceId
       actor: TerminalActor
