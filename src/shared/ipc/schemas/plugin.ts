@@ -110,6 +110,8 @@ export type PluginCatalogItem = z.infer<typeof pluginCatalogItemSchema>
 export type PluginInstallPreview = z.infer<typeof pluginInstallPreviewSchema>
 export type PluginInstallSourceRequest = z.infer<typeof pluginInstallSourceInputSchema>
 
+const settingsGenerationSchema = z.int().nonnegative()
+
 export const pluginRequestSchemas = {
   'plugin.rpc.call': defineRoute({
     input: z
@@ -176,7 +178,7 @@ export const pluginRequestSchemas = {
   }),
   'plugin.settings.get': defineRoute({
     input: z.object({ pluginId: z.string().min(1).max(128) }).strict(),
-    output: z.record(z.string(), z.unknown())
+    output: z.object({ generation: settingsGenerationSchema, values: z.record(z.string(), z.unknown()) })
   }),
   'plugin.settings.set': defineRoute({
     input: z
@@ -187,17 +189,17 @@ export const pluginRequestSchemas = {
           .min(1)
           .max(MAX_PLUGIN_SETTING_KEY_LENGTH)
           .refine((key) => isValidPluginSettingKey(key), { message: 'Plugin setting key is reserved' }),
-        value: z.unknown()
+        value: z.unknown(),
+        generation: settingsGenerationSchema
       })
       .strict(),
     output: z.void()
   })
 }
 
-export type PluginStorageClearedEvent = {
-  readonly pluginId: string
-  readonly scope: 'cache' | 'data'
-}
+export type PluginStorageClearedEvent =
+  | { readonly pluginId: string; readonly scope: 'data'; readonly generation: number }
+  | { readonly pluginId: string; readonly scope: 'cache' }
 
 export type PluginEventSchemas = {
   'plugin.event': PluginEventEnvelope

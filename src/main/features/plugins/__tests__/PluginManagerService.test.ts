@@ -16,6 +16,7 @@ import { pluginStorageService } from '@data/services/PluginStorageService'
 import { McpCatalogService } from '@main/ai/mcp/McpCatalogService'
 import { resolvePluginSkillFolderName, skillService } from '@main/ai/skills/SkillService'
 import { BaseService } from '@main/core/lifecycle'
+import { pluginHandlers } from '@main/ipc/handlers/plugin'
 import { PluginRegistryService } from '@main/services/plugins/PluginRegistryService'
 import type { McpServer } from '@shared/data/types/mcpServer'
 
@@ -40,13 +41,13 @@ function writeFile(baseDir: string, relPath: string, content: string): void {
 
 function createSamplePackage(
   rootDir: string,
-  options?: { version?: string; extraSkill?: boolean; dropFirstSkill?: boolean }
+  options?: { version?: string; extraSkill?: boolean; dropFirstSkill?: boolean; name?: string }
 ): void {
   writeFile(
     rootDir,
     'plugin.json',
     JSON.stringify({
-      name: 'acme-tools',
+      name: options?.name ?? 'acme-tools',
       version: options?.version ?? '1.0.0',
       description: 'Acme toolkit plugin',
       extensions: {
@@ -326,6 +327,54 @@ describe('PluginManagerService (SQLite integration)', () => {
     expect(fs.existsSync(path.join(tempRoot, 'packages', 'acme-tools'))).toBe(false)
     expect(removeServerSpy).toHaveBeenCalledTimes(2)
     expect((await manager.listCatalog()).some((entry) => entry.id === 'acme-tools')).toBe(false)
+  })
+
+  it('keeps an installation-only plugin setting cleared in either IPC order', async () => {
+    const pluginId = 'acme-tools'
+    const sourcePkg = path.join(tempRoot, 'source-clear')
+    createSamplePackage(sourcePkg)
+    const preview = await manager.previewInstall({ kind: 'local_dir', target: sourcePkg }, 'win-1')
+    await manager.confirmInstall(preview.previewId, 'win-1')
+    expect(registry.hasPlugin(pluginId)).toBe(false)
+
+    const otherPluginId = 'acme-other'
+    const otherPkg = path.join(tempRoot, 'source-other')
+    createSamplePackage(otherPkg, { name: otherPluginId })
+    const otherPreview = await manager.previewInstall({ kind: 'local_dir', target: otherPkg }, 'win-1')
+    await manager.confirmInstall(otherPreview.previewId, 'win-1')
+
+    const ctx = {} as never
+    const { generation } = await pluginHandlers['plugin.settings.get']({ pluginId }, ctx)
+    const other = await pluginHandlers['plugin.settings.get']({ pluginId: otherPluginId }, ctx)
+    const edit = { pluginId, key: 'mode', value: 'old', generation }
+    await pluginHandlers['plugin.settings.set'](edit, ctx)
+    expect(pluginStorageService.getKv(pluginId, 'settings.mode')?.value).toBe('old')
+    await pluginHandlers['plugin.clear_data']({ pluginId }, ctx)
+    expect(pluginStorageService.getKv(pluginId, 'settings.mode')).toBeUndefined()
+    await expect(pluginHandlers['plugin.settings.set'](edit, ctx)).resolves.toBeUndefined()
+    expect(pluginStorageService.getKv(pluginId, 'settings.mode')).toBeUndefined()
+
+    const fresh = await pluginHandlers['plugin.settings.get']({ pluginId }, ctx)
+    expect(fresh).toEqual({ generation: generation + 1, values: {} })
+    await pluginHandlers['plugin.settings.set']({ ...edit, value: 'fresh', generation: fresh.generation }, ctx)
+    expect(pluginStorageService.getKv(pluginId, 'settings.mode')?.value).toBe('fresh')
+    await pluginHandlers['plugin.settings.set']({ ...edit, pluginId: otherPluginId, generation: other.generation }, ctx)
+    expect(pluginStorageService.getKv(otherPluginId, 'settings.mode')?.value).toBe('old')
+
+    broadcastSpy.mockClear()
+    const mkdir = vi.spyOn(fs.promises, 'mkdir').mockRejectedValueOnce(new Error('directory cleanup failed'))
+    try {
+      await expect(pluginHandlers['plugin.clear_data']({ pluginId }, ctx)).rejects.toThrow('directory cleanup failed')
+    } finally {
+      mkdir.mockRestore()
+    }
+    expect(pluginStorageService.getKv(pluginId, 'settings.mode')).toBeUndefined()
+    expect(broadcastSpy.mock.calls.filter(([event]) => event === 'plugin.storage_cleared')).toEqual([
+      ['plugin.storage_cleared', { pluginId, scope: 'data', generation: fresh.generation + 1 }]
+    ])
+    const afterFailure = await pluginHandlers['plugin.settings.get']({ pluginId }, ctx)
+    await pluginHandlers['plugin.settings.set']({ ...edit, generation: afterFailure.generation }, ctx)
+    expect(pluginStorageService.getKv(pluginId, 'settings.mode')?.value).toBe('old')
   })
 
   it('rejects confirmInstall when staged files are modified after preview (digest pin)', async () => {
