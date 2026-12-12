@@ -31,6 +31,7 @@ const RENDER_DATA = {
   foreground: 6,
   cursor: 7,
   cursorHasValue: 8,
+  palette: 9,
   cursorStyle: 10,
   cursorVisible: 11,
   cursorBlinking: 12,
@@ -149,7 +150,6 @@ export class GhosttyTerminalCore {
   private keyEvent = 0
   private mouseEncoderSlot = 0
   private mouseEncoder = 0
-  private mouseConfig?: number[]
   private mouseEventSlot = 0
   private mouseEvent = 0
   private ptyWriterId = 0
@@ -160,6 +160,7 @@ export class GhosttyTerminalCore {
   private style = 0
   private cellQuery = 0
   private scrollbar = 0
+  private underlinePalette?: Uint8Array
   private rows: GhosttyRow[] = []
   private disposed = false
   private readonly searches = new Map<string, { handle: number; slot: number; budget: GhosttyAllocationBudget }>()
@@ -504,6 +505,19 @@ export class GhosttyTerminalCore {
     }
   }
 
+  encodeFocus(focused: boolean): string {
+    this.ensureActive()
+    if (!this.mode(1004)) return ''
+    const written = this.runtime.alloc(4)
+    try {
+      return this.encodeOutput(written, (output, size) =>
+        this.runtime.call('ghostty_focus_encode', focused ? 0 : 1, output, size, written)
+      )
+    } finally {
+      this.runtime.free(written, 4)
+    }
+  }
+
   encodePaste(data: string): string {
     this.ensureActive()
     const input = encoder.encode(data)
@@ -546,48 +560,31 @@ export class GhosttyTerminalCore {
 
   encodeMouse(input: GhosttyMouseInput): Buffer {
     this.ensureActive()
-    // This revision clears last_cell whenever mode or geometry is reapplied.
-    const pixels = this.mode(1016)
-    const config = [9, 1000, 1002, 1003, 1005, 1006, 1015].map((mode) => Number(this.mode(mode)))
-    config.push(
-      Number(pixels),
-      input.screenWidth,
-      input.screenHeight,
-      input.cellWidth,
-      input.cellHeight,
-      input.paddingTop,
-      input.paddingBottom,
-      input.paddingRight,
-      input.paddingLeft
-    )
-    if (!this.mouseConfig || config.some((value, index) => this.mouseConfig?.[index] !== value)) {
-      this.runtime.call('ghostty_mouse_encoder_set_from_terminal', this.mouseEncoder, this.terminal)
+    this.runtime.call('ghostty_mouse_encoder_set_from_terminal', this.mouseEncoder, this.terminal)
 
-      const sizeLayout = this.runtime.layout('GhosttyMouseEncoderSize')
-      const size = this.runtime.alloc(sizeLayout.size)
-      for (const [field, value] of [
-        ['size', sizeLayout.size],
-        ['screen_width', input.screenWidth],
-        ['screen_height', input.screenHeight],
-        ['cell_width', input.cellWidth],
-        ['cell_height', input.cellHeight],
-        ['padding_top', input.paddingTop],
-        ['padding_bottom', input.paddingBottom],
-        ['padding_right', input.paddingRight],
-        ['padding_left', input.paddingLeft]
-      ] as const) {
-        this.runtime.setField(size, 'GhosttyMouseEncoderSize', field, Math.max(0, Math.round(value)))
-      }
-      this.runtime.call(
-        'ghostty_mouse_encoder_set',
-        this.mouseEncoder,
-        this.runtime.enumValue('GhosttyMouseEncoderOption', 'SIZE'),
-        size
-      )
-      this.runtime.free(size, sizeLayout.size)
-
-      this.mouseConfig = config
+    const sizeLayout = this.runtime.layout('GhosttyMouseEncoderSize')
+    const size = this.runtime.alloc(sizeLayout.size)
+    for (const [field, value] of [
+      ['size', sizeLayout.size],
+      ['screen_width', input.screenWidth],
+      ['screen_height', input.screenHeight],
+      ['cell_width', input.cellWidth],
+      ['cell_height', input.cellHeight],
+      ['padding_top', input.paddingTop],
+      ['padding_bottom', input.paddingBottom],
+      ['padding_right', input.paddingRight],
+      ['padding_left', input.paddingLeft]
+    ] as const) {
+      this.runtime.setField(size, 'GhosttyMouseEncoderSize', field, Math.max(0, Math.round(value)))
     }
+    this.runtime.call(
+      'ghostty_mouse_encoder_set',
+      this.mouseEncoder,
+      this.runtime.enumValue('GhosttyMouseEncoderOption', 'SIZE'),
+      size
+    )
+    this.runtime.free(size, sizeLayout.size)
+
     this.runtime.bytes(this.scratch, 1)[0] = input.anyButtonPressed ? 1 : 0
     this.runtime.call(
       'ghostty_mouse_encoder_set',
@@ -618,6 +615,7 @@ export class GhosttyTerminalCore {
     const position = this.runtime.alloc(positionLayout.size)
     const positionView = this.runtime.view(position, positionLayout.size)
     this.runtime.bytes(this.scratch, 1)[0] = 0
+    const pixels = this.mode(1016)
     // The ABI uses integer cell sizes; preserve CSS cell coordinates across fractional font metrics.
     const coordinate = (value: number, cell: number, padding: number) =>
       pixels ? value : Math.round(padding) + ((value - padding) / cell) * Math.max(1, Math.round(cell))
@@ -755,6 +753,7 @@ export class GhosttyTerminalCore {
     )
     const cols = this.getU16(RENDER_DATA.cols)
     const rowCount = this.getU16(RENDER_DATA.rows)
+    this.underlinePalette = undefined
     const dirty = this.getU32(RENDER_DATA.dirty)
     const foreground = this.getColor(RENDER_DATA.foreground, { r: 229, g: 231, b: 235 })
     const background = this.getColor(RENDER_DATA.background, { r: 0, g: 0, b: 0 })
@@ -1201,6 +1200,10 @@ export class GhosttyTerminalCore {
       if ((flags & (1 << 2)) !== 0) {
         foreground = blend(foreground, background)
       }
+      const underline = (flags & (7 << 8)) !== 0
+      const underlineColor = underline
+        ? this.readUnderlineColor(this.style + styleFields.underline_color.offset)
+        : undefined
       cells.push({
         text,
         wide,
@@ -1211,7 +1214,8 @@ export class GhosttyTerminalCore {
         invisible: (flags & (1 << 5)) !== 0,
         strikethrough: (flags & (1 << 6)) !== 0,
         overline: (flags & (1 << 7)) !== 0,
-        underline: (flags & (7 << 8)) !== 0,
+        underline,
+        ...(underlineColor && { underlineColor }),
         selected
       })
     }
@@ -1356,6 +1360,29 @@ export class GhosttyTerminalCore {
     this.runtime.memoryBytes().fill(0, this.scratch, this.scratch + 3)
     const result = this.runtime.call('ghostty_render_state_row_cells_get', iterator, data, this.scratch)
     return result === GHOSTTY_SUCCESS ? this.readColor(this.scratch) : fallback
+  }
+
+  private readUnderlineColor(pointer: number): GhosttyColor | undefined {
+    const tag = this.runtime.memoryBytes()[pointer]
+    if (tag === 2) return this.readColor(pointer + 1)
+    if (tag !== 1) return undefined
+    const offset = this.runtime.memoryBytes()[pointer + 1] * 3
+    // Resolve indexed colors against the active palette only once per rendered frame.
+    if (!this.underlinePalette) {
+      const buffer = this.runtime.alloc(PALETTE_BYTES)
+      try {
+        if (
+          this.runtime.call('ghostty_render_state_get', this.renderState, RENDER_DATA.palette, buffer) !==
+          GHOSTTY_SUCCESS
+        )
+          return undefined
+        this.underlinePalette = this.runtime.bytes(buffer, PALETTE_BYTES).slice()
+      } finally {
+        this.runtime.free(buffer, PALETTE_BYTES)
+      }
+    }
+    const palette = this.underlinePalette
+    return { r: palette[offset], g: palette[offset + 1], b: palette[offset + 2] }
   }
 
   private readColor(pointer: number): GhosttyColor {

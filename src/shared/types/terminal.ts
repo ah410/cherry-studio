@@ -121,6 +121,7 @@ export interface GhosttyCell {
   readonly strikethrough: boolean
   readonly overline: boolean
   readonly underline: boolean
+  readonly underlineColor?: GhosttyColor
   readonly selected: boolean
 }
 
@@ -211,7 +212,7 @@ export interface TerminalViewFrame {
   styles: TerminalCellStyle[]
   snapshot: Omit<GhosttySnapshot, 'dirtyRows' | 'rowData'> & { dirtyRows: number[]; rowData: TerminalWireRow[] }
 }
-export type TerminalCellStyle = readonly [number, number, number, number, number, number, number]
+export type TerminalCellStyle = readonly [number, number, number, number, number, number, number, number?]
 export interface TerminalWireRow {
   cells: (readonly [number, string, number])[]
   text: string

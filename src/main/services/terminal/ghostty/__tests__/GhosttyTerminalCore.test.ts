@@ -4,6 +4,8 @@ import path from 'node:path'
 
 import { afterEach, beforeAll, describe, expect, it } from 'vitest'
 
+import { decodeTerminalRows, encodeTerminalRows } from '@shared/utils/terminalFrame'
+
 import manifest from '../../../../../../resources/terminal/ghostty/manifest.json'
 import { GhosttyRuntime, type GhosttyRuntimeOptions } from '../GhosttyRuntime'
 import {
@@ -277,6 +279,35 @@ describe('headless Ghostty engine', () => {
     core.write('\r\nsix')
     expect(rowText(core.snapshot(), 0)).toBe('three')
     expect(rowText(bottom, 0)).toBe('two')
+  })
+
+  it('does not repopulate history when macOS clear erases scrollback before the display', () => {
+    const core = terminal()
+    core.write('old\r\n\x1b]133;A\x07$ \x1b]133;B\x07clear\r\n\x1b]133;C\x07')
+    core.write('\x1b[3J\x1b[H\x1b[2J')
+    core.write('\x1b]133;D;0\x07\x1b]133;A\x07$ ')
+    core.scroll(-100)
+    expect(core.snapshot().rowData.map((row) => row.text)).toEqual(['$', '', '', ''])
+  })
+
+  it('reports focus only while the application requests DEC mode 1004', () => {
+    const core = terminal()
+    expect(core.encodeFocus(true)).toBe('')
+    core.write('\x1b[?1004h')
+    expect(core.encodeFocus(false)).toBe('\x1b[O')
+    expect(core.encodeFocus(true)).toBe('\x1b[I')
+    core.write('\x1b[?1004l')
+    expect(core.encodeFocus(false)).toBe('')
+  })
+
+  it('preserves explicit RGB and indexed underline colors', () => {
+    const core = terminal()
+    core.write('\x1b[4;58;2;12;34;56mA\x1b[58;5;196mB\x1b[59mC')
+    const { rowData, styles } = encodeTerminalRows(core.snapshot().rowData)
+    const [a, b, c] = decodeTerminalRows(rowData, styles)[0].cells
+    expect(a.underlineColor).toEqual({ r: 12, g: 34, b: 56 })
+    expect(b.underlineColor).toEqual({ r: 255, g: 0, b: 0 })
+    expect(c.underlineColor).toBeUndefined()
   })
 
   it('extracts selection text from the authoritative grid', () => {
