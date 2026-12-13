@@ -980,7 +980,7 @@ export class TerminalService extends BaseService {
       if (conversation.host === host) throw new Error('Terminal Host exit remains unconfirmed')
     }
     for (const [id, context] of conversation.contexts)
-      conversation.contexts.set(id, { ...context, revision: context.revision + 1 })
+      conversation.contexts.set(id, { ...context, revision: this.nextContextRevision++ })
     conversation.revision++
     conversation.sealed = false
   }

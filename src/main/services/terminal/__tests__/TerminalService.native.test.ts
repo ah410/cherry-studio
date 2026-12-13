@@ -414,6 +414,14 @@ describe.skipIf(process.platform === 'win32')('TerminalService native Host', { t
       kind: 'rejected',
       reason: 'stale_context'
     })
+    const resumed = await service.attachRuntime({ conversationId: 'restore', contextId: 'runtime', bindingId: 'old' })
+    await service.releaseRuntime(resumed)
+    expect(
+      await service.start({ lease: resumed, replayKey: 'released', turnId: 'turn', launch: launch('exit 0') })
+    ).toEqual({
+      kind: 'rejected',
+      reason: 'stale_context'
+    })
     const next = await service.attachRuntime({ conversationId: 'restore', contextId: 'runtime', bindingId: 'new' })
     const started = await service.start({
       lease: next,
