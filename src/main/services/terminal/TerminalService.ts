@@ -106,6 +106,7 @@ export class TerminalService extends BaseService {
   private readonly conversations = new Map<TerminalConversationId, Conversation>()
   private readonly hosts = new Set<Host>()
   private accepting = true
+  private nextContextRevision = 0
   private bindingCount = 0
   private pending = 0
   private screenBytes = 0
@@ -113,6 +114,7 @@ export class TerminalService extends BaseService {
   protected onInit(): void {
     this.registerDisposable(this.changes)
     application.get('UtilityProcessManager').register(definition)
+    this.accepting = true
   }
 
   async createUserTerminal(
@@ -203,7 +205,7 @@ export class TerminalService extends BaseService {
     const context =
       previous?.bindingId === input.bindingId
         ? previous
-        : { contextId: input.contextId, bindingId: input.bindingId, revision: (previous?.revision ?? -1) + 1 }
+        : { contextId: input.contextId, bindingId: input.bindingId, revision: this.nextContextRevision++ }
     conversation.contexts.set(context.contextId, context)
     if (conversation.host && conversation.host.phase !== 'closing' && conversation.host.phase !== 'lost') {
       const host = conversation.host
@@ -225,14 +227,15 @@ export class TerminalService extends BaseService {
   async releaseRuntime(lease: TerminalLease): Promise<void> {
     const conversation = this.conversations.get(lease.conversationId)
     if (!conversation || !this.valid(conversation, lease)) return
-    conversation.contexts.set(lease.context.contextId, { ...lease.context, revision: lease.context.revision + 1 })
+    const nextRevision = this.nextContextRevision++
+    conversation.contexts.set(lease.context.contextId, { ...lease.context, revision: nextRevision })
     const host = conversation.host
     if (host && host.phase !== 'closing' && host.phase !== 'lost') {
       await host.ready
       await this.command(conversation, host, {
         kind: 'release-context',
         context: lease.context,
-        nextRevision: lease.context.revision + 1
+        nextRevision
       })
     }
   }
@@ -245,7 +248,8 @@ export class TerminalService extends BaseService {
     background?: boolean
     onOutput?: Execution['onOutput']
   }): Promise<TerminalReceipt> {
-    const conversation = this.conversation(input.lease.conversationId)
+    const conversation = this.conversations.get(input.lease.conversationId)
+    if (!conversation) return Promise.resolve({ kind: 'rejected', reason: 'stale_context' })
     const launch = terminalLaunch.parse(input.launch)
     const retention: TerminalRetention =
       launch.kind === 'pty' || input.background ? { kind: 'session' } : { kind: 'turn', turnId: input.turnId }
@@ -296,6 +300,7 @@ export class TerminalService extends BaseService {
     this.bindingCount++
     this.pending++
     conversation.admissions++
+    let dispatched = false
     void (async () => {
       let host: Host | undefined
       try {
@@ -322,6 +327,7 @@ export class TerminalService extends BaseService {
           return { kind: 'rejected', reason: 'stale_context' } as const
         }
         execution.reservation = undefined
+        dispatched = true
         const receipt = await this.command(conversation, host, {
           kind: 'start',
           id,
@@ -347,7 +353,8 @@ export class TerminalService extends BaseService {
     })().then((receipt) => {
       if (receipt.kind === 'resource' && (!execution.state || execution.state.revision <= receipt.resource.revision))
         execution.state = receipt.resource
-      else if (!hostOwns(conversation.host, id)) conversation.executions.delete(id)
+      if (receipt.kind === 'rejected' && (!dispatched || receipt.reason !== 'outcome_unknown'))
+        conversation.executions.delete(id)
       completion.resolve(receipt)
       this.changes.fire(conversation.id)
     })
@@ -725,6 +732,7 @@ export class TerminalService extends BaseService {
       try {
         receipt = await host.instance.request('mutate', mutation)
       } catch {
+        host.observer.signal.throwIfAborted()
         const outcome = await host.instance.request('operation', { host: host.identity, id: mutation.operation.id })
         if (outcome.kind !== 'settled') return { kind: 'rejected', reason: 'outcome_unknown' }
         receipt = outcome.receipt
@@ -755,6 +763,20 @@ export class TerminalService extends BaseService {
       }
     }
     if (!this.accepting || conversation.sealed) throw new Error('Terminal conversation is closed')
+    if (this.hosts.size >= 8) {
+      const stale = [...this.hosts].filter(
+        (item) => (item.phase === 'lost' || item.phase === 'closing') && !item.retirement
+      )
+      if (stale.length) {
+        await Promise.all(
+          stale.map(
+            (item) => (item.retirement = this.retire(this.conversations.get(item.identity.conversationId)!, item))
+          )
+        )
+        if (conversation.host) return this.ensureHost(conversation)
+        if (!this.accepting || conversation.sealed) throw new Error('Terminal conversation is closed')
+      }
+    }
     if (this.hosts.size >= 8) throw new HostCapacityError('Terminal Host capacity exceeded')
     const identity = { conversationId: conversation.id, generation: terminalGeneration.parse(randomUUID()) }
     const instance = application.get('UtilityProcessManager').createInstance(definition, {
@@ -779,8 +801,11 @@ export class TerminalService extends BaseService {
     }
     conversation.host = host
     this.hosts.add(host)
-    host.ready = (async () => {
-      const actual = await instance.request('identity', undefined)
+    const deadline = Promise.withResolvers<never>()
+    const timer = setTimeout(() => deadline.reject(new Error('Terminal Host startup timed out')), 10_000)
+    const handshake = async () => {
+      const actual = await instance.request('identity', undefined, { signal: host.observer.signal })
+      host.observer.signal.throwIfAborted()
       if (actual.generation !== identity.generation || actual.conversationId !== identity.conversationId)
         throw new Error('Terminal Host identity mismatch')
       const stream = await instance.openStream('observe', identity, {
@@ -862,13 +887,20 @@ export class TerminalService extends BaseService {
           if (!host.observer.signal.aborted) this.lost(conversation, host, error)
         }
       })()
-      for (const context of conversation.contexts.values())
-        await this.command(conversation, host, { kind: 'bind', context })
+      for (const context of conversation.contexts.values()) {
+        host.observer.signal.throwIfAborted()
+        const result = await this.command(conversation, host, { kind: 'bind', context })
+        if (result.kind !== 'context') throw new Error('Terminal Host binding failed')
+      }
+      host.observer.signal.throwIfAborted()
       if (host.phase === 'starting') host.phase = 'ready'
-    })().catch((error: unknown) => {
-      this.lost(conversation, host, error)
-      throw error
-    })
+    }
+    host.ready = Promise.race([handshake(), deadline.promise])
+      .finally(() => clearTimeout(timer))
+      .catch((error: unknown) => {
+        this.lost(conversation, host, error)
+        throw error
+      })
     await host.ready
     return host
   }
@@ -948,7 +980,7 @@ export class TerminalService extends BaseService {
       if (conversation.host === host) throw new Error('Terminal Host exit remains unconfirmed')
     }
     for (const [id, context] of conversation.contexts)
-      conversation.contexts.set(id, { ...context, revision: context.revision + 1 })
+      conversation.contexts.set(id, { ...context, revision: this.nextContextRevision++ })
     conversation.revision++
     conversation.sealed = false
   }
@@ -975,6 +1007,13 @@ export class TerminalService extends BaseService {
       }
     }
     await Promise.all([...conversation.executions.values()].map((execution) => execution.ready))
+    if (
+      !conversation.host &&
+      !conversation.bindings.size &&
+      !conversation.executions.size &&
+      this.conversations.get(conversationId) === conversation
+    )
+      this.conversations.delete(conversationId)
     return this.list(conversationId)
   }
 
@@ -992,8 +1031,4 @@ export class TerminalService extends BaseService {
       })
     )
   }
-}
-
-function hostOwns(host: Host | undefined, id: TerminalResourceId): boolean {
-  return host?.resources.has(id) ?? false
 }
