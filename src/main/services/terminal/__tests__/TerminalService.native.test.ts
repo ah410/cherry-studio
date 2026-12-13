@@ -45,6 +45,8 @@ let created: TerminalHost[]
 let starting: Promise<void> | undefined
 let stopping: Promise<void> | undefined
 let rejectNextAdmissionBarrier: boolean
+let binding: Promise<void> | undefined
+let loseStart = false
 let stopRequests: number
 let faults: Map<string, () => void>
 
@@ -63,6 +65,8 @@ beforeEach(async () => {
   starting = undefined
   stopping = undefined
   rejectNextAdmissionBarrier = false
+  binding = undefined
+  loseStart = false
   stopRequests = 0
   faults = new Map()
   vi.mocked(application.getPath).mockImplementation((key, filename) =>
@@ -82,6 +86,7 @@ beforeEach(async () => {
       _definition: UtilityProcessDefinition<TerminalHostContract, TerminalHostInit>,
       options: UtilityProcessInstanceOptions<TerminalHostInit>
     ) {
+      const disposed = Promise.withResolvers<void>()
       const initialized = Promise.resolve(options.createInitData!()).then((init) => {
         const host = new TerminalHost(init, logger)
         created.push(host)
@@ -100,9 +105,22 @@ beforeEach(async () => {
             case 'identity':
               await starting
               return host.init.host
-            case 'mutate':
-              return host.mutate(input)
+            case 'mutate': {
+              const command = (input as TerminalHostContract['methods']['mutate']['input']).command
+              if (command.kind === 'bind') await binding
+              const receipt = await host.mutate(input)
+              if (loseStart && command.kind === 'start') {
+                throw new Error('Lost acknowledgement')
+              }
+              return receipt
+            }
             case 'operation': {
+              if (loseStart) {
+                faults.get(host.init.host.conversationId)!()
+                await disposed.promise
+                await new Promise((resolve) => setImmediate(resolve))
+                throw new Error('Lookup lost')
+              }
               const value = input as TerminalHostContract['methods']['operation']['input']
               return host.operation(value.host, value.id)
             }
@@ -173,7 +191,9 @@ beforeEach(async () => {
           const host = await initialized
           await host.seal(host.init.host, 1)
         },
-        async dispose() {}
+        async dispose() {
+          disposed.resolve()
+        }
       }
     }
   })
@@ -414,6 +434,79 @@ describe.skipIf(process.platform === 'win32')('TerminalService native Host', { t
     ).toEqual({ kind: 'rejected', reason: 'stale_context' })
     await service.closeView(view, 'window')
   })
+  it('reclaims empty records without reviving a lease after a restart', async () => {
+    const input = { conversationId: 'reuse', contextId: 'runtime', bindingId: 'connection' }
+    const lease = await service.attachRuntime(input)
+    await service.closeConversation(lease.conversationId)
+    for (let i = 0; i < 1024; i++) {
+      const next = await service.attachRuntime({ ...input, conversationId: 'empty-' + i })
+      await service.closeConversation(next.conversationId)
+    }
+    await service._doStop()
+    await service._doInit()
+    await service.attachRuntime(input)
+    expect(await service.start({ lease, replayKey: 'old', turnId: 'turn', launch: launch('exit 0') })).toEqual({
+      kind: 'rejected',
+      reason: 'stale_context'
+    })
+  })
+
+  it.each(['identity', 'bind'])('bounds a stalled %s during startup and sealing', async (phase) => {
+    vi.useFakeTimers()
+    const gate = Promise.withResolvers<void>()
+    try {
+      if (phase === 'identity') starting = gate.promise
+      else binding = gate.promise
+      const lease = await service.attachRuntime({
+        conversationId: 'stall',
+        contextId: 'runtime',
+        bindingId: 'connection'
+      })
+      const receipt = service.start({ lease, replayKey: 'one', turnId: 'turn', launch: launch('exit 0') })
+      await vi.advanceTimersByTimeAsync(1)
+      const closing = service.closeConversation(lease.conversationId)
+      await vi.advanceTimersByTimeAsync(10000)
+      expect(stopRequests).toBe(1)
+      expect((await receipt).kind).toBe('rejected')
+      expect(await closing).toEqual([])
+    } finally {
+      gate.resolve()
+      vi.useRealTimers()
+    }
+  })
+
+  it('retains an uncertain launch when the observer retires before lookup fails', async () => {
+    loseStart = true
+    const lease = await service.attachRuntime({ conversationId: 'lost', contextId: 'runtime', bindingId: 'connection' })
+    const receipt = await service.start({ lease, replayKey: 'one', turnId: 'turn', launch: launch('sleep 30') })
+    expect(receipt).toEqual({ kind: 'rejected', reason: 'outcome_unknown' })
+    const [lost] = service.list(lease.conversationId)
+    expect(await storage.listUnconfirmedUsage(lease.conversationId)).toMatchObject([
+      { owner: { kind: 'terminal', resourceId: lost.id, generation: lost.host.generation } }
+    ])
+    expect(service.list(lease.conversationId)).toMatchObject([{ cleanup: 'unconfirmed' }])
+  })
+
+  it('reclaims a late exit at capacity for an unrelated conversation', async () => {
+    const attach = (conversationId: string) =>
+      service.attachRuntime({ conversationId, contextId: 'runtime', bindingId: 'connection' })
+    const gate = Promise.withResolvers<void>()
+    stopping = gate.promise
+    await service.start({ lease: await attach('late'), replayKey: 'one', turnId: 'turn', launch: launch('exit 0') })
+    await expect.poll(() => stopRequests).toBe(1)
+    gate.reject(new Error('timeout'))
+    await new Promise((resolve) => setImmediate(resolve))
+    stopping = undefined
+    for (let i = 0; i < 8; i++) {
+      const result = await service.start({
+        lease: await attach('new-' + i),
+        replayKey: 'one',
+        turnId: 'turn',
+        launch: launch('sleep 30')
+      })
+      expect(result.kind).toBe('resource')
+    }
+  })
 
   it('coalesces concurrent first launches and retains replay receipts after Host retirement', async () => {
     const lease = await service.attachRuntime({
@@ -549,6 +642,14 @@ describe.skipIf(process.platform === 'win32')('TerminalService native Host', { t
     await service.closeConversation(lease.conversationId)
     await service.reopenConversation(lease.conversationId)
     expect(await service.start({ lease, replayKey: 'stale', turnId: 'turn', launch: launch('printf WRONG') })).toEqual({
+      kind: 'rejected',
+      reason: 'stale_context'
+    })
+    const resumed = await service.attachRuntime({ conversationId: 'restore', contextId: 'runtime', bindingId: 'old' })
+    await service.releaseRuntime(resumed)
+    expect(
+      await service.start({ lease: resumed, replayKey: 'released', turnId: 'turn', launch: launch('exit 0') })
+    ).toEqual({
       kind: 'rejected',
       reason: 'stale_context'
     })
