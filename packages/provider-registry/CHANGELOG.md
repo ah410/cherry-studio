@@ -1,5 +1,19 @@
 # @cherrystudio/provider-registry
 
+## 0.10.3
+
+### Patch Changes
+
+- [#27270](https://github.com/CherryHQ/cherry-studio/pull/27270) [`f40d9ba`](https://github.com/CherryHQ/cherry-studio/commit/f40d9ba33ac719d4459b19398466e1a83172971e) Thanks [@ousugo](https://github.com/ousugo)! - Add GPT-6.3 Astra to OpenAI and OpenAI Codex with fixed reasoning efforts and provider-specific context limits. Include standard OpenAI API pricing, OpenAI web search, and Codex Fast mode.
+
+- [#27394](https://github.com/CherryHQ/cherry-studio/pull/27394) [`67cfd6d`](https://github.com/CherryHQ/cherry-studio/commit/67cfd6d1f303ccd0d47f5c36083e634beaa66bd2) Thanks [@EurFelux](https://github.com/EurFelux)! - List OpenAI Codex models from the backend instead of the bundled catalog. The catalog still supplies their metadata.
+
+- [#24571](https://github.com/CherryHQ/cherry-studio/pull/24571) [`1fa4611`](https://github.com/CherryHQ/cherry-studio/commit/1fa4611dbb5ad63a71de45b3086f9963d8ec29a0) Thanks [@kangfenmao](https://github.com/kangfenmao)! - Keep exact paid and free provider offers separate and refresh the verified Qwen4 Max and Nemotron 3.5 Lightning catalog entries.
+  
+  Add verified CherryIN prices, model endpoints, and limits, including exact free routes and per-image billing.
+  
+  Use the published CherryIN fixed and context-tier prices for their exact routes. Preserve image usage metadata per provider call and include Gemini tool prompt tokens in the input count. Route Gemini chat and image generation with their exact CherryIN IDs.
+
 ## 0.10.2
 
 ### Patch Changes

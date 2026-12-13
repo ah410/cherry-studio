@@ -1,5 +1,11 @@
 # @cherrystudio/gen-ui-protocol
 
+## 0.1.2
+
+### Patch Changes
+
+- [#27436](https://github.com/CherryHQ/cherry-studio/pull/27436) [`5236f23`](https://github.com/CherryHQ/cherry-studio/commit/5236f233492c5257f1227e4f91aac6100200fdcc) Thanks [@cherry-coding](https://github.com/apps/cherry-coding)! - Return `undefined` for Button messages that reference a field missing from the rendered form.
+
 ## 0.1.1
 
 ### Patch Changes
